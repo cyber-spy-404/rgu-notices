@@ -357,6 +357,11 @@ def run_notice_check(force_email=False):
                 n['has_gemini_polish'] = existing.get('has_gemini_polish', 0)
                 n['attachment_path'] = existing.get('attachment_path', '')
 
+            # Atomically claim this notice to prevent duplicate dispatch by concurrent workers
+            if not db.claim_notice_for_sending(nid):
+                db.log_event('INFO', 'DISPATCH', f"Notice #{nid} already being dispatched by another worker. Skipping.")
+                continue
+
             # Mail instantly
             db.log_event('INFO', 'DISPATCH', f"Instantly mailing Notice #{nid} ('{n.get('title')[:60]}')...")
             try:
@@ -366,7 +371,8 @@ def run_notice_check(force_email=False):
                     db.mark_notice_emailed(nid, 'sent')
                     newly_handled_count += 1
                 elif res.get('is_cloud_blocked'):
-                    pass
+                    # Release claim so GitHub Actions runner can pick it up
+                    db.mark_notice_emailed(nid, 'pending')
                 else:
                     db.mark_notice_emailed(nid, 'failed')
                 time.sleep(1.5)  # respectful SMTP pacing
@@ -389,6 +395,11 @@ def run_notice_check(force_email=False):
                 notice['polished_markdown'] = proc.get('polished_md', '')
                 notice['polished_html'] = proc.get('polished_html', '')
 
+            # Atomically claim this notice to prevent duplicate dispatch by concurrent workers
+            if not db.claim_notice_for_sending(nid):
+                db.log_event('INFO', 'DISPATCH', f"Pending notice #{nid} already being dispatched by another worker. Skipping.")
+                continue
+
             # Mail instantly
             db.log_event('INFO', 'DISPATCH', f"Instantly mailing pending notice #{nid} ('{notice.get('title')[:60]}')...")
             try:
@@ -398,7 +409,8 @@ def run_notice_check(force_email=False):
                     db.mark_notice_emailed(nid, 'sent')
                     newly_handled_count += 1
                 elif res.get('is_cloud_blocked'):
-                    pass
+                    # Release claim so GitHub Actions runner can pick it up
+                    db.mark_notice_emailed(nid, 'pending')
                 else:
                     db.mark_notice_emailed(nid, 'failed')
                 time.sleep(1.5)

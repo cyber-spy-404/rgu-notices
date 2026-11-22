@@ -630,17 +630,34 @@ def mark_notice_emailed(notice_id, status='sent'):
     conn.close()
 
 def get_unmailed_notices(limit=50):
-    """Returns any notices in database that have not yet been successfully delivered."""
+    """Returns any notices in database that have not yet been successfully delivered.
+    Excludes notices currently being dispatched (email_status='sending') to prevent duplicates."""
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute('''
     SELECT * FROM notices 
-    WHERE email_status != 'sent'
+    WHERE email_status NOT IN ('sent', 'sending')
     ORDER BY id DESC LIMIT ?
     ''', (limit,))
     rows = [dict(r) for r in cursor.fetchall()]
     conn.close()
     return rows
+
+
+def claim_notice_for_sending(notice_id):
+    """Atomically marks a notice as 'sending' to prevent duplicate dispatch.
+    Returns True if this caller successfully claimed it (was pending/failed), False if already claimed."""
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''
+    UPDATE notices 
+    SET email_status = 'sending'
+    WHERE id = ? AND email_status NOT IN ('sent', 'sending')
+    ''', (str(notice_id),))
+    conn.commit()
+    claimed = cursor.rowcount > 0
+    conn.close()
+    return claimed
 
 def get_all_notice_ids():
     """Returns list of all notice IDs present in the database."""

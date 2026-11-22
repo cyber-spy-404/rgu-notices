@@ -92,24 +92,29 @@ def trigger_pending_mail_dispatch_async(source="WEB_ACCESS"):
             import gemini_polisher
             sent_count = 0
             for notice in unmailed:
+                nid = str(notice.get('id', ''))
                 try:
+                    # Atomically claim this notice to prevent duplicate dispatch by concurrent workers
+                    if not db.claim_notice_for_sending(nid):
+                        continue  # Another worker is already dispatching this notice
+
                     # Check if notice is polished, if not polish now
                     if not notice.get('polished_markdown') and not notice.get('has_gemini_polish'):
                         gemini_polisher.process_notice_complete(notice)
 
                     res = email_dispatcher.dispatch_notice_to_students(notice)
                     if res.get('success'):
-                        db.mark_notice_emailed(notice['id'], 'sent')
+                        db.mark_notice_emailed(nid, 'sent')
                         sent_count += 1
                     elif res.get('is_cloud_blocked'):
-                        # Outbound SMTP restricted on Render free tier; keep in pending queue for GitHub Actions
-                        pass
+                        # Release claim so GitHub Actions runner can pick it up
+                        db.mark_notice_emailed(nid, 'pending')
                     else:
-                        db.mark_notice_emailed(notice['id'], 'failed')
+                        db.mark_notice_emailed(nid, 'failed')
                     time.sleep(1.5)  # respectful SMTP pacing between emails
                 except Exception as de:
-                    db.log_event('ERROR', 'DISPATCH', f"Auto-dispatch error on notice #{notice.get('id')}: {de}")
-                    db.mark_notice_emailed(notice['id'], 'failed')
+                    db.log_event('ERROR', 'DISPATCH', f"Auto-dispatch error on notice #{nid}: {de}")
+                    db.mark_notice_emailed(nid, 'failed')
             if sent_count > 0:
                 db.log_event('SUCCESS', 'DISPATCH', f"[{source}] Automatic delivery complete: {sent_count}/{len(unmailed)} unmailed notice(s) delivered to Google Group.")
         except Exception as e:
@@ -323,19 +328,25 @@ def api_dispatch_pending():
     db.log_event('INFO', 'DISPATCH', f'Manual dispatch triggered for {total} pending notice(s)...')
 
     for notice in unmailed:
+        nid = str(notice.get('id', ''))
         try:
+            # Atomically claim this notice to prevent duplicate dispatch
+            if not db.claim_notice_for_sending(nid):
+                total -= 1  # Don't count already-claimed notices
+                continue
+
             res = email_dispatcher.dispatch_notice_to_students(notice)
             if res.get('success'):
-                db.mark_notice_emailed(notice['id'], 'sent')
+                db.mark_notice_emailed(nid, 'sent')
                 sent_count += 1
             elif res.get('is_cloud_blocked'):
-                pass
+                db.mark_notice_emailed(nid, 'pending')
             else:
-                db.mark_notice_emailed(notice['id'], 'failed')
+                db.mark_notice_emailed(nid, 'failed')
             time.sleep(1)
         except Exception as e:
-            db.log_event('ERROR', 'DISPATCH', f"Dispatch error for notice #{notice.get('id')}: {e}")
-            db.mark_notice_emailed(notice['id'], 'failed')
+            db.log_event('ERROR', 'DISPATCH', f"Dispatch error for notice #{nid}: {e}")
+            db.mark_notice_emailed(nid, 'failed')
 
     db.log_event('SUCCESS', 'DISPATCH', f'Manual pending dispatch complete: {sent_count}/{total} notices sent.')
     return jsonify({
@@ -404,10 +415,18 @@ def api_cron_trigger():
     if unmailed:
         importlib.reload(email_dispatcher)
         for notice in unmailed:
+            nid = str(notice.get('id', ''))
+            # Atomically claim to prevent duplicate dispatch
+            if not db.claim_notice_for_sending(nid):
+                continue
             m_res = email_dispatcher.dispatch_notice_to_students(notice)
-            db.mark_notice_emailed(notice['id'], 'sent' if m_res.get('success') else 'failed')
             if m_res.get('success'):
+                db.mark_notice_emailed(nid, 'sent')
                 dispatched_count += 1
+            elif m_res.get('is_cloud_blocked'):
+                db.mark_notice_emailed(nid, 'pending')
+            else:
+                db.mark_notice_emailed(nid, 'failed')
 
     return jsonify({
         'success': True,

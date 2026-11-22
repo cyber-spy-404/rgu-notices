@@ -177,6 +177,11 @@ def run_cloud_sync_workflow(webapp_url, sync_token):
     sent_records = []
     if total_to_mail > 0:
         for nid, notice in all_unmailed.items():
+            # Atomically claim this notice to prevent duplicate dispatch
+            if not db.claim_notice_for_sending(nid):
+                print(f"\n -> Notice #{nid} already being dispatched. Skipping.")
+                continue
+
             print(f"\n -> Dispatching Notice #{nid}: '{notice.get('title')}'")
             try:
                 res = email_dispatcher.dispatch_notice_to_students(notice)
@@ -311,8 +316,12 @@ def run_local_workflow():
     if unmailed:
         print(f"Found {len(unmailed)} additional pending notice(s) in local DB. Dispatching now...")
         for notice in unmailed:
+            nid = str(notice.get('id', ''))
+            # Atomically claim to prevent duplicate dispatch
+            if not db.claim_notice_for_sending(nid):
+                continue
             res = email_dispatcher.dispatch_notice_to_students(notice)
-            db.mark_notice_emailed(notice['id'], 'sent' if res.get('success') else 'failed')
+            db.mark_notice_emailed(nid, 'sent' if res.get('success') else 'failed')
 
     print(f"Status: {result.get('status')}")
     print(f"Message: {result.get('message')}")
